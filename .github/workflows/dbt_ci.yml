@@ -1,8 +1,9 @@
 name: dbt CI
 
+# Manual trigger while the Databricks workspace is offline.
+# Restore the original trigger once a workspace and secrets are configured.
 on:
-  pull_request:
-    branches: [main]
+  workflow_dispatch:
 
 jobs:
   build:

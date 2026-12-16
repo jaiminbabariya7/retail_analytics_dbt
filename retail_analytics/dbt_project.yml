@@ -42,6 +42,9 @@ models:
     gold:
       +materialized: table
       +schema: gold
+      # Unity Catalog read access on gold models, e.g. --vars '{gold_readers: [analysts]}'
+      +grants:
+        select: "{{ var('gold_readers', []) }}"
 
 
 seeds:

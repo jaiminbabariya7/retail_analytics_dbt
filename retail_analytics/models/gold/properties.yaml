@@ -1,0 +1,75 @@
+version: 2
+
+models:
+  - name: fct_sales
+    description: "Sales fact, one row per sale. Incremental MERGE on sales_id with liquid clustering on date and store."
+    columns:
+      - name: sales_id
+        description: "Primary key; grain of the fact."
+        data_tests: [unique, not_null]
+      - name: customer_sk
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_customer')
+                field: customer_sk
+      - name: product_sk
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_product')
+                field: product_sk
+      - name: store_sk
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_store')
+                field: store_sk
+      - name: net_amount
+        data_tests: [generic_non_negative]
+
+  - name: fct_returns
+    description: "Returns fact, one row per returned product line, linked to the original sale."
+    columns:
+      - name: sales_id
+        description: "Original sale being returned."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('fct_sales')
+                field: sales_id
+      - name: returned_qty
+        data_tests: [generic_non_negative]
+      - name: refund_amount
+        data_tests: [generic_non_negative]
+
+  - name: dim_customer
+    description: "Current customer attributes, from the SCD Type 2 snapshot (dbt_valid_to is null)."
+    columns:
+      - name: customer_sk
+        data_tests: [unique, not_null]
+
+  - name: dim_product
+    description: "Product dimension."
+    columns:
+      - name: product_sk
+        data_tests: [unique, not_null]
+
+  - name: dim_store
+    description: "Store dimension."
+    columns:
+      - name: store_sk
+        data_tests: [unique, not_null]
+
+  - name: dim_date
+    description: "Date dimension."
+    columns:
+      - name: date_sk
+        data_tests: [unique, not_null]
+
+  - name: mart_return_rate_by_store_category
+    description: "Units sold, units returned, return rate and refund amount by store and product category."
+    columns:
+      - name: return_rate
+        description: "Units returned divided by units sold (0 to 1)."

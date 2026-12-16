@@ -15,9 +15,14 @@ BRONZE  (views, schema: bronze)      1:1 copies of the sources + key tests
 SILVER  (table, schema: silver)      silver_sales_info: one row per sale,
         │                            enriched with product category and customer attributes
         ▼
-GOLD    (table, schema: gold)        gold_gender_by_product_category:
-                                     total spend, order count and average order value
-                                     by customer gender × product category
+GOLD    (schema: gold)               Star schema:
+                                       fct_sales   (incremental MERGE, liquid clustered)
+                                       fct_returns
+                                       dim_customer (current rows of the SCD2 snapshot)
+                                       dim_product · dim_store · dim_date
+                                     Marts:
+                                       mart_return_rate_by_store_category
+                                       gold_gender_by_product_category
 
 SNAPSHOT (schema: snapshots)         customer_snapshot: SCD Type 2 history of dim_customer
 ```
@@ -38,6 +43,11 @@ A custom `generate_schema_name` macro writes models to clean schema names (`bron
 |---|---|---|---|
 | Bronze | `bronze_sales`, `bronze_returns`, `bronze_customer`, `bronze_product`, `bronze_store`, `bronze_date` | view | Raw copies of the source tables |
 | Silver | `silver_sales_info` | table | Joins sales to products and customers (LEFT JOINs, so no sales are dropped); rounds amounts and recalculates gross amount (quantity × unit price) for reconciliation |
+| Gold | `fct_sales` | **incremental (Delta MERGE)** | One row per sale; reads only new and recent dates and MERGEs on `sales_id`, so late corrections update in place without duplicates; liquid clustered on `date_sk`, `store_sk` |
+| Gold | `fct_returns` | table | One row per returned product line, linked to the original sale and customer |
+| Gold | `dim_customer` | table | Current customer attributes from the SCD Type 2 snapshot |
+| Gold | `dim_product`, `dim_store`, `dim_date` | table | Conformed dimensions |
+| Gold | `mart_return_rate_by_store_category` | table | Units sold, units returned, return rate and refund amount by store and category |
 | Gold | `gold_gender_by_product_category` | table | Spend, orders and average order value by gender and category |
 
 ## Data quality tests
@@ -45,13 +55,20 @@ A custom `generate_schema_name` macro writes models to clean schema names (`bron
 - **Generic tests:** `unique` and `not_null` on primary and surrogate keys (`sales_id`, `customer_sk`, `store_sk`)
 - **Accepted values:** gender, loyalty tier, payment method, and store names (configured as a **warning** so new stores don't block a build)
 - **Custom generic test:** `generic_non_negative`, reused on monetary columns (`net_amount`, `gross_amount`)
+- **Relationship tests:** every `fct_sales` key resolves to its dimension, and every return links to a real sale
 - **Singular tests:**
   - `assert_gender_category_unique`: enforces the gold model's grain (one row per gender × category)
+  - `assert_return_rate_between_0_and_1`: catches returns mismatched to sales
   - `non_negative_tests`: flags negative sale amounts in bronze
 
 ## SCD Type 2 snapshot
 
 `customer_snapshot` tracks changes to `loyalty_tier`, `email` and `phone` in `dim_customer` using the **check** strategy, keyed on `customer_sk`. Deleted customers are invalidated (`hard_deletes: invalidate`), so history is preserved.
+
+## Governance and performance (Databricks)
+
+- **Unity Catalog grants:** gold models grant `SELECT` to the groups passed in `gold_readers`, e.g. `dbt build --vars '{gold_readers: [analysts]}'`
+- **Liquid clustering** on `fct_sales` (`date_sk`, `store_sk`) for fast date- and store-filtered queries without manual partition tuning
 
 ## Macros
 
@@ -67,10 +84,12 @@ The `analyses/` folder holds exploratory SQL and Jinja examples, including an in
 
 | Workflow | Trigger | What it runs |
 |---|---|---|
-| `dbt CI` (`dbt_ci.yml`) | Pull request to `main` | `dbt build --target ci`: builds and tests everything in the isolated `dbt_ci` catalog |
-| `dbt CD` (`dbt_cd.yml`) | Push / merge to `main` | `dbt build --target prod`: deploys to `dbt_prod` |
+| `dbt CI` (`dbt_ci.yml`) | Pull request to `main` (currently manual, see note) | `dbt build --target ci`: builds and tests everything in the isolated `dbt_ci` catalog |
+| `dbt CD` (`dbt_cd.yml`) | Push / merge to `main` (currently manual, see note) | `dbt build --target prod`: deploys to `dbt_prod` |
 
 Databricks credentials are stored as GitHub Actions secrets (`DATABRICKS_HOST`, `DATABRICKS_HTTP_PATH`, `DATABRICKS_TOKEN`) and read through `env_var()` in `ci/profiles.yml`. No credentials are committed.
+
+> **Note:** the original Databricks trial workspace has ended, so both workflows are set to manual (`workflow_dispatch`) for now. The star-schema models were added afterwards and validated with `dbt parse`; point the `dev`/`ci`/`prod` targets at any Databricks workspace (e.g. Free Edition) and restore the triggers to run them end to end.
 
 ## Run it locally
 
